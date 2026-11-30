@@ -92,6 +92,10 @@ def run(args: argparse.Namespace, random: bool = False, save_results: bool = Tru
         }
         if args.all_sensors and args.model == "EncoderDecoderGRU":
             params["input_size"] = 207
+        if args.teacher_forcing and args.model == "EncoderDecoderGRU":
+            params["teacher_forcing"] = True
+        if args.scheduled_sampling and args.model == "EncoderDecoderGRU":
+            params["scheduled_sampling"] = True
         cfg = make_cfg(
             model = MODELS[args.model]["model"],
             model_config = MODELS[args.model]["model_config"](**params),
@@ -124,6 +128,8 @@ if __name__ == "__main__":
     parser.add_argument("--runtimes", type=int, default=1)
     parser.add_argument("--epochs", type=int, default=100, help="maximum epochs (early stopping may end sooner)")
     parser.add_argument("--norm-each-channel", action="store_true")
+    parser.add_argument("--teacher-forcing", action="store_true")
+    parser.add_argument("--scheduled-sampling", action="store_true")
     args = parser.parse_args()
 
     if args.runtimes == 1:

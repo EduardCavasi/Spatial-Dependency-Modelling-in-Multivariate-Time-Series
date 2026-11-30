@@ -2,7 +2,6 @@ import torch
 from torch import nn
 from typing import Optional
 
-from src.model.baseline_temporal_models.gru import GRUConfig
 from dataclasses import dataclass
 
 from basicts.configs import BasicTSModelConfig
@@ -18,9 +17,10 @@ class EncoderDecoderGRUConfig(BasicTSModelConfig):
     use_tod: bool = False
     use_dow: bool = False
     teacher_forcing: bool = False
+    scheduled_sampling: bool = False
 
 class Encoder(nn.Module):
-    def __init__(self, config: GRUConfig):
+    def __init__(self, config: EncoderDecoderGRUConfig):
         super().__init__()
         assert config.input_size == 1 or config.input_size == 207, "either single sensor per example or all per example"
 
@@ -37,7 +37,8 @@ class Encoder(nn.Module):
         )
 
     def forward(self, inputs: torch.Tensor, inputs_timestamps: Optional[torch.Tensor] = None) -> torch.Tensor:
-        assert (self.use_tod or self.use_dow) == (inputs_timestamps is not None)
+        if self.use_tod or self.use_dow:
+            assert inputs_timestamps is not None
         B, L, S = inputs.shape
         if self.input_size == 1:
             # inputs = (batch_size, input_len, S) -> we want (batch_size * S, input_len, 1)
@@ -81,6 +82,7 @@ class EncoderDecoderGRU(nn.Module):
 
         self.output_len = config.output_len
         self.teacher_forcing = config.teacher_forcing
+        self.scheduled_sampling = config.scheduled_sampling
 
         self.encoder = Encoder(config)
 
@@ -95,6 +97,7 @@ class EncoderDecoderGRU(nn.Module):
         self.fc = nn.Linear(config.hidden_size, config.input_size)
 
     def _forward_teacher_forcing(self, inputs: torch.Tensor, inputs_timestamps: Optional[torch.Tensor] = None, targets: Optional[torch.Tensor] = None, targets_timestamps: Optional[torch.Tensor] = None) -> torch.Tensor:
+        assert targets is not None, "Must provide [targets] for teacher_forcing"
         B, _, S = inputs.shape
         activations = self.encoder(inputs, inputs_timestamps)
 
@@ -175,7 +178,7 @@ class EncoderDecoderGRU(nn.Module):
                 features.append(dow_sin[:, i:i+1, :])
                 features.append(dow_cos[:, i:i+1, :])
 
-            decoder_input = torch.cat(features, dim=-1) # one -> (B * S, 1, nr_features) / all -> (B, S, nr_features)
+            decoder_input = torch.cat(features, dim=-1) # one -> (B * S, 1, nr_features) / all -> (B, 1, nr_features)
         
             out, h = self.decoder(decoder_input, activations)
             prediction = self.fc(out) # out = one -> (B * S, 1, hidden_size) / all -> (B, 1, hidden_size)
@@ -189,12 +192,98 @@ class EncoderDecoderGRU(nn.Module):
             return predictions.reshape(B, S, self.output_len).permute(0, 2, 1)
         else:
             return predictions
+
+    def __teacher_forcing_ratio(self, epoch: int) -> float:
+        if epoch <= 10:
+            return 1.0
+        if epoch >= 40:
+            return 0.0
+        return 1.0 - (epoch - 10) / 30
+        
+    def _forward_scheduled_sampling(self, inputs: torch.Tensor, inputs_timestamps: Optional[torch.Tensor] = None, targets: Optional[torch.Tensor] = None, targets_timestamps: Optional[torch.Tensor] = None, epoch: Optional[int] = None) -> torch.Tensor:
+        assert targets is not None, "Must provide [targets] for scheduled_sampling"
+        assert epoch is not None, "Must provide [epoch] for scheduled_sampling"
+        B, _, S = inputs.shape
+        activations = self.encoder(inputs, inputs_timestamps)
+
+        predictions = []
+
+        if self.input_size == 1:
+            # calculate output timestamps
+            targets = targets.permute(0, 2, 1).reshape(B * S, self.output_len, 1)
+            t = targets_timestamps.permute(0, 2, 1) if targets_timestamps is not None else None
+            if self.use_tod:
+                tod_sin = torch.sin(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+                tod_cos = torch.cos(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+            if self.use_dow:
+                dow_sin = torch.sin(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+                dow_cos = torch.cos(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+        
+            speed_input = inputs[:, -1, :].reshape(B * S, 1, 1)
+         
+        else:
+            t = targets_timestamps
+            if self.use_tod:
+                tod_sin = torch.sin(2 * torch.pi * t[:, :, 0:1])
+                tod_cos = torch.cos(2 * torch.pi * t[:, :, 0:1])
+
+            if self.use_dow:
+                dow_sin = torch.sin(2 * torch.pi * t[:, :, 1:2])
+                dow_cos = torch.cos(2 * torch.pi * t[:, :, 1:2])
+
+            speed_input = inputs[:, -1, :].reshape(B, 1, S)
+
+        for i in range(self.output_len):
+            features = [speed_input]
+            if self.use_tod:
+                features.append(tod_sin[:, i:i+1, :])
+                features.append(tod_cos[:, i:i+1, :])
+
+            if self.use_dow:
+                features.append(dow_sin[:, i:i+1, :])
+                features.append(dow_cos[:, i:i+1, :])
+
+            decoder_input = torch.cat(features, dim=-1) # one -> (B * S, 1, nr_features) / all -> (B, 1, nr_features)
+        
+            out, h = self.decoder(decoder_input, activations)
+            prediction = self.fc(out) # out = one -> (B * S, 1, hidden_size) / all -> (B, 1, hidden_size)
+            predictions.append(prediction)
+
+            # prediction = one -> (B * S, 1, 1) / all -> (B, 1, 207)
+            # speed_input = prediction or speed_input = targets[:, i:i+1, :]
+            
+            teacher_forcing = self.__teacher_forcing_ratio(epoch)
+
+            use_teacher_forcing = (
+                torch.rand(1).item() < teacher_forcing
+            )
+            if use_teacher_forcing:
+                speed_input = targets[:, i:i+1, :]
+            else:
+                speed_input = prediction
+            activations = h
+
+        predictions = torch.cat(predictions, dim=-2)
+        if self.input_size == 1:
+            return predictions.reshape(B, S, self.output_len).permute(0, 2, 1)
+        else:
+            return predictions        
     
-    def forward(self, inputs: torch.Tensor, inputs_timestamps: Optional[torch.Tensor] = None, targets: Optional[torch.Tensor] = None, targets_timestamps: Optional[torch.Tensor] = None) -> torch.Tensor:
+    def forward(self, inputs: torch.Tensor, inputs_timestamps: Optional[torch.Tensor] = None, targets: Optional[torch.Tensor] = None, targets_timestamps: Optional[torch.Tensor] = None, epoch: Optional[int] = None) -> torch.Tensor:
+        if self.use_tod or self.use_dow:
+            assert inputs_timestamps is not None and targets_timestamps is not None
+            
         if self.teacher_forcing:
             if self.training:
                 # we will use teacher forcing
                 return self._forward_teacher_forcing(inputs, inputs_timestamps, targets, targets_timestamps)
+            else:
+                # autoregressive inference
+                return self._forward_autoregressive(inputs, inputs_timestamps, targets_timestamps)
+        elif self.scheduled_sampling:
+            if self.training:
+                # we will use scheduled sampling
+                return self._forward_scheduled_sampling(inputs, inputs_timestamps, targets, targets_timestamps, epoch)
             else:
                 # autoregressive inference
                 return self._forward_autoregressive(inputs, inputs_timestamps, targets_timestamps)
