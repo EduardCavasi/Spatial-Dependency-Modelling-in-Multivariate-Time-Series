@@ -248,6 +248,8 @@ class EncoderDecoderGRU(nn.Module):
             speed_input = inputs[:, -1, :].reshape(B, 1, S)
 
         for i in range(self.output_len):
+            teacher_forcing_ratio = self.__teacher_forcing_ratio(epoch)
+            use_tf = torch.rand(speed_input.size(), device = speed_input.device) < teacher_forcing_ratio
             features = [speed_input]
             if self.use_tod:
                 features.append(tod_sin[:, i:i+1, :])
@@ -266,15 +268,7 @@ class EncoderDecoderGRU(nn.Module):
             # prediction = one -> (B * S, 1, 1) / all -> (B, 1, 207)
             # speed_input = prediction or speed_input = targets[:, i:i+1, :]
             
-            teacher_forcing = self.__teacher_forcing_ratio(epoch)
-
-            use_teacher_forcing = (
-                torch.rand(1).item() < teacher_forcing
-            )
-            if use_teacher_forcing:
-                speed_input = targets[:, i:i+1, :]
-            else:
-                speed_input = prediction
+            speed_input = torch.where(use_tf, targets[:, i:i+1, :], prediction)
             activations = h
 
         predictions = torch.cat(predictions, dim=-2)
