@@ -34,7 +34,7 @@ def make_cfg(model, model_config, **overrides):
         metrics=["MAE", "RMSE", "MAPE"],
         taskflow=DCRNNTaskFlow(),
         callbacks=[EarlyStopping(patience=20)],
-        gpus="0",
+        gpus="0,1",
         num_epochs=100,
         batch_size=64,
         lr=1e-3,

@@ -2,7 +2,7 @@ import os
 from typing import Dict
 
 from basicts import BasicTSLauncher
-from basicts.runners.callback import EarlyStopping
+from basicts.runners.callback import EarlyStopping, GradientClipping
 import optuna
 import torch
 
@@ -46,7 +46,7 @@ def train_and_evaluate(model_config: Dict, lr: float):
         lr=lr,
         lr_scheduler=None,
         eval_after_train=False,
-        callbacks=[EarlyStopping(patience=30)],
+        callbacks=[EarlyStopping(patience=20), GradientClipping(max_norm=5.0)],
     )
     
     BasicTSLauncher.launch_training(cfg)
@@ -80,6 +80,6 @@ if __name__ == "__main__":
         seed=42,
         lr=lr,
         lr_scheduler_params={"milestones": [end + 10], "gamma": 0.1},
-        callbacks=[EarlyStopping(patience=20)],
+        callbacks=[EarlyStopping(patience=20), GradientClipping(max_norm=5.0)],
     )
     BasicTSLauncher.launch_training(cfg)
