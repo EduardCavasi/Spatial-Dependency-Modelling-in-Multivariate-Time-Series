@@ -1,3 +1,4 @@
+import math
 import torch
 from torch import nn
 from typing import Optional
@@ -18,6 +19,8 @@ class EncoderDecoderGRUConfig(BasicTSModelConfig):
     use_dow: bool = False
     teacher_forcing: bool = False
     scheduled_sampling: bool = False
+    sampling_schedule: str = "linear"
+    end_scheduled_sampling: int = 40
 
 class Encoder(nn.Module):
     def __init__(self, config: EncoderDecoderGRUConfig):
@@ -83,6 +86,9 @@ class EncoderDecoderGRU(nn.Module):
         self.output_len = config.output_len
         self.teacher_forcing = config.teacher_forcing
         self.scheduled_sampling = config.scheduled_sampling
+        assert config.sampling_schedule in ("linear", "cosine", "inverse-sigmoid", "exponential")
+        self.sampling_schedule = config.sampling_schedule
+        self.end_scheduled_sampling = config.end_scheduled_sampling
 
         self.encoder = Encoder(config)
 
@@ -194,11 +200,19 @@ class EncoderDecoderGRU(nn.Module):
             return predictions
 
     def __teacher_forcing_ratio(self, epoch: int) -> float:
-        if epoch <= 10:
+        start, end = 10, self.end_scheduled_sampling
+        if epoch <= start:
             return 1.0
-        if epoch >= 40:
+        if epoch >= end:
             return 0.0
-        return 1.0 - (epoch - 10) / 30
+        t = (epoch - start) / (end - start)
+        if self.sampling_schedule == "linear":
+            return 1.0 - t
+        if self.sampling_schedule == "cosine":
+            return 0.5 * (1.0 + math.cos(math.pi * t))
+        if self.sampling_schedule == "inverse-sigmoid":
+            return 1.0 / (1.0 + math.exp((t - 0.5) * 7.5))
+        return 0.9 ** (t * 30)
         
     def _forward_scheduled_sampling(self, inputs: torch.Tensor, inputs_timestamps: Optional[torch.Tensor] = None, targets: Optional[torch.Tensor] = None, targets_timestamps: Optional[torch.Tensor] = None, epoch: Optional[int] = None) -> torch.Tensor:
         assert targets is not None, "Must provide [targets] for scheduled_sampling"
