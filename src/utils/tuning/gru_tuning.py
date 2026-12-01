@@ -80,6 +80,6 @@ if __name__ == "__main__":
         seed=42,
         lr=lr,
         lr_scheduler_params={"milestones": [end + 10], "gamma": 0.1},
-        callbacks=[EarlyStopping(patience=10)],
+        callbacks=[EarlyStopping(patience=20)],
     )
     BasicTSLauncher.launch_training(cfg)

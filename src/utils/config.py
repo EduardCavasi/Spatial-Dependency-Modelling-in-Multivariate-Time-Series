@@ -5,8 +5,11 @@ from src.utils.taskflow.dcrnn_taskflow import DCRNNTaskFlow
 from basicts.utils.constants import BasicTSMode
 
 from src.utils.scaler.z_score_scaler import MyZScoreScaler
+from src.utils.ddp_fix import install
 import torch
 from torch.optim.lr_scheduler import MultiStepLR
+
+install()
 
 def make_cfg(model, model_config, **overrides):
     cfg = dict(
@@ -30,8 +33,8 @@ def make_cfg(model, model_config, **overrides):
         model_config=model_config,
         metrics=["MAE", "RMSE", "MAPE"],
         taskflow=DCRNNTaskFlow(),
-        callbacks=[EarlyStopping(patience=10)],
-        gpus="0,1",
+        callbacks=[EarlyStopping(patience=20)],
+        gpus="0",
         num_epochs=100,
         batch_size=64,
         lr=1e-3,
