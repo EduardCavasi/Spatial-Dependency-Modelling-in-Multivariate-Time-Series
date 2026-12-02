@@ -7,7 +7,7 @@ class StaticModel(nn.Module):
         self.null_val = null_val
         self.last_valid = last_valid
         
-    def forward(self, X: torch.Tensor, output_ts: torch.Tensor, output_size: int) -> torch.Tensor:
+    def forward(self, X: torch.Tensor, output_size: int) -> torch.Tensor:
         # X has shape (batch_size, in_size, num_sensors)
         if self.last_valid:
             valid = X != self.null_val

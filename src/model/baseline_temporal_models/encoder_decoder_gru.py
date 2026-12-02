@@ -7,6 +7,8 @@ from dataclasses import dataclass
 
 from basicts.configs import BasicTSModelConfig
 
+from src.model.basic_model.static import StaticModel
+
 @dataclass
 class EncoderDecoderGRUConfig(BasicTSModelConfig):
     input_size: int = 1 # this is the nr of features per input example at one timestamp
@@ -78,6 +80,8 @@ class EncoderDecoderGRU(nn.Module):
         super().__init__()
         assert config.input_size == 1 or config.input_size == 207, "either single sensor per example or all per example"
 
+        self.last_valid_model = StaticModel()
+
         self.use_dow = config.use_dow
         self.use_tod = config.use_tod
         self.nr_features = config.input_size + (2 if self.use_tod else 0) + (2 if self.use_dow else 0)
@@ -108,7 +112,7 @@ class EncoderDecoderGRU(nn.Module):
         activations = self.encoder(inputs, inputs_timestamps)
 
         if self.input_size == 1:
-            last_speed_input = inputs[:, -1, :].reshape(B * S, 1, 1)
+            last_speed_input = self.last_valid_model(inputs, 1).permute(0, 2, 1).reshape(B * S, 1, 1)
             targets = targets.permute(0, 2, 1).reshape(B * S, self.output_len, 1)
             targets = torch.cat([last_speed_input, targets[:, :-1, :]], dim=1)
             features = [targets]
@@ -124,7 +128,7 @@ class EncoderDecoderGRU(nn.Module):
                 features.append(dow_sin)
                 features.append(dow_cos)
         else:
-            last_speed_input = inputs[:, -1, :].reshape(B, 1, S)
+            last_speed_input = self.last_valid_model(inputs, 1).reshape(B, 1, S)
             targets = torch.cat([last_speed_input, targets[:, :-1, :]], dim=-2)
             features = [targets]
             t = targets_timestamps
@@ -160,7 +164,7 @@ class EncoderDecoderGRU(nn.Module):
                 dow_sin = torch.sin(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
                 dow_cos = torch.cos(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
         
-            speed_input = inputs[:, -1, :].reshape(B * S, 1, 1)
+            speed_input = self.last_valid_model(inputs, 1).permute(0, 2, 1).reshape(B * S, 1, 1)
          
         else:
             t = targets_timestamps
@@ -172,7 +176,7 @@ class EncoderDecoderGRU(nn.Module):
                 dow_sin = torch.sin(2 * torch.pi * t[:, :, 1:2])
                 dow_cos = torch.cos(2 * torch.pi * t[:, :, 1:2])
 
-            speed_input = inputs[:, -1, :].reshape(B, 1, S)
+            speed_input = self.last_valid_model(inputs, 1).reshape(B, 1, S)
 
         for i in range(self.output_len):
             features = [speed_input]
@@ -233,7 +237,7 @@ class EncoderDecoderGRU(nn.Module):
                 dow_sin = torch.sin(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
                 dow_cos = torch.cos(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
         
-            speed_input = inputs[:, -1, :].reshape(B * S, 1, 1)
+            speed_input = self.last_valid_model(inputs, 1).permute(0, 2, 1).reshape(B * S, 1, 1)
          
         else:
             t = targets_timestamps
@@ -245,7 +249,7 @@ class EncoderDecoderGRU(nn.Module):
                 dow_sin = torch.sin(2 * torch.pi * t[:, :, 1:2])
                 dow_cos = torch.cos(2 * torch.pi * t[:, :, 1:2])
 
-            speed_input = inputs[:, -1, :].reshape(B, 1, S)
+            speed_input = self.last_valid_model(inputs, 1).reshape(B, 1, S)
 
         for i in range(self.output_len):
             teacher_forcing_ratio = self.__teacher_forcing_ratio(epoch)
@@ -267,8 +271,8 @@ class EncoderDecoderGRU(nn.Module):
 
             # prediction = one -> (B * S, 1, 1) / all -> (B, 1, 207)
             # speed_input = prediction or speed_input = targets[:, i:i+1, :]
-            
-            speed_input = torch.where(use_tf, targets[:, i:i+1, :], prediction)
+            valid_targets = torch.where(targets[:, i:i+1, :] == 0.0, prediction, targets[:, i:i+1, :])
+            speed_input = torch.where(use_tf, valid_targets, prediction)
             activations = h
 
         predictions = torch.cat(predictions, dim=-2)
