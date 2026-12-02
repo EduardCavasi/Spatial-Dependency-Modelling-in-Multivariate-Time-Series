@@ -104,7 +104,8 @@ class EncoderDecoderGRU(nn.Module):
             batch_first=True
         )
 
-        self.fc = nn.Linear(config.hidden_size, config.input_size)
+        self.gate = nn.Parameter(torch.ones(self.output_len))
+        self.fc = nn.Linear(config.hidden_size + config.input_size, config.input_size)
 
     def _forward_teacher_forcing(self, inputs: torch.Tensor, inputs_timestamps: Optional[torch.Tensor] = None, targets: Optional[torch.Tensor] = None, targets_timestamps: Optional[torch.Tensor] = None) -> torch.Tensor:
         assert targets is not None, "Must provide [targets] for teacher_forcing"
@@ -142,7 +143,8 @@ class EncoderDecoderGRU(nn.Module):
         decoder_input = torch.cat(features, dim=-1)
         out, _ = self.decoder(decoder_input, activations)
 
-        y = self.fc(out)
+        g = self.gate.view(1, -1, 1)
+        y = self.fc(torch.cat([out, g * last_speed_input.expand(-1, self.output_len, -1)], dim=-1))
         if self.input_size == 1:
             return y.reshape(B, S, -1).permute(0, 2, 1) # y = (batch_size, output_len, 207)
         else:
@@ -177,6 +179,8 @@ class EncoderDecoderGRU(nn.Module):
                 dow_cos = torch.cos(2 * torch.pi * t[:, :, 1:2])
 
             speed_input = self.last_valid_model(inputs, 1).reshape(B, 1, S)
+        
+        base = speed_input
 
         for i in range(self.output_len):
             features = [speed_input]
@@ -191,7 +195,7 @@ class EncoderDecoderGRU(nn.Module):
             decoder_input = torch.cat(features, dim=-1) # one -> (B * S, 1, nr_features) / all -> (B, 1, nr_features)
         
             out, h = self.decoder(decoder_input, activations)
-            prediction = self.fc(out) # out = one -> (B * S, 1, hidden_size) / all -> (B, 1, hidden_size)
+            prediction = self.fc(torch.cat([out, self.gate[i] * base], dim=-1))
             predictions.append(prediction)
 
             speed_input = prediction
@@ -250,6 +254,8 @@ class EncoderDecoderGRU(nn.Module):
                 dow_cos = torch.cos(2 * torch.pi * t[:, :, 1:2])
 
             speed_input = self.last_valid_model(inputs, 1).reshape(B, 1, S)
+        
+        base = speed_input
 
         for i in range(self.output_len):
             teacher_forcing_ratio = self.__teacher_forcing_ratio(epoch)
@@ -266,7 +272,7 @@ class EncoderDecoderGRU(nn.Module):
             decoder_input = torch.cat(features, dim=-1) # one -> (B * S, 1, nr_features) / all -> (B, 1, nr_features)
         
             out, h = self.decoder(decoder_input, activations)
-            prediction = self.fc(out) # out = one -> (B * S, 1, hidden_size) / all -> (B, 1, hidden_size)
+            prediction = self.fc(torch.cat([out, self.gate[i] * base], dim=-1))
             predictions.append(prediction)
 
             # prediction = one -> (B * S, 1, 1) / all -> (B, 1, 207)
