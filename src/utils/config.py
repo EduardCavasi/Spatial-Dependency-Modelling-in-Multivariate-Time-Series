@@ -1,12 +1,17 @@
 from basicts.configs import BasicTSForecastingConfig
 from basicts.data import BasicTSForecastingDataset
 from basicts.runners.callback import EarlyStopping
+from src.utils.scaler.valid_only_z_score_scaler import ValidOnlyZScoreScaler
 from src.utils.taskflow.dcrnn_taskflow import DCRNNTaskFlow
+from basicts.runners.taskflow import BasicTSForecastingTaskFlow
 from basicts.utils.constants import BasicTSMode
 
 from src.utils.scaler.z_score_scaler import MyZScoreScaler
+from src.utils.ddp_fix import install
 import torch
 from torch.optim.lr_scheduler import MultiStepLR
+
+install()
 
 def make_cfg(model, model_config, **overrides):
     cfg = dict(
@@ -23,14 +28,14 @@ def make_cfg(model, model_config, **overrides):
         use_timestamps=False,
         null_val=0.0,
         null_to_num=0.0,
-        scaler=MyZScoreScaler,
+        scaler=ValidOnlyZScoreScaler,
         norm_each_channel=False,
         rescale=True,
         model=model,
         model_config=model_config,
         metrics=["MAE", "RMSE", "MAPE"],
-        taskflow=DCRNNTaskFlow(),
-        callbacks=[EarlyStopping(patience=10)],
+        taskflow=BasicTSForecastingTaskFlow(),
+        callbacks=[EarlyStopping(patience=20)],
         gpus="0,1",
         num_epochs=100,
         batch_size=64,
