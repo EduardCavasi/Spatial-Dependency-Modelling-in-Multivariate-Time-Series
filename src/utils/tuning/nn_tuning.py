@@ -83,6 +83,7 @@ def build(name, params, **overrides):
     model_config = config_cls(**FEATURES, **{k: v for k, v in params.items() if k not in TRAIN_KEYS})
     n_params = sum(p.numel() for p in model(model_config).parameters())
     train = {k: v for k, v in params.items() if k in TRAIN_KEYS}
+    overrides.setdefault('gpus', '0' if torch.cuda.is_available() else None)
     return make_cfg(model, model_config, use_timestamps=True, **train, **overrides), n_params
 
 
@@ -235,15 +236,14 @@ def final(args):
             params.update(json.loads(args.params))
         tag = args.tag or tag
         for seed in args.seeds:
+            no_test = dict(eval_after_train=False, save_results=False) if args.no_test else {}
             cfg, _ = build(name, params, seed=seed, num_epochs=args.max_epochs,
-                           ckpt_save_dir=f'{FINAL_DIR}/{name}/{tag}_seed{seed}')
-            # BasicTS saves each run in a folder named after a hash of its settings: if this exact run
-            # already reached the test set, skip it
+                           ckpt_save_dir=f'{args.out}/{name}/{tag}_seed{seed}', **no_test)
             if os.path.exists(os.path.join(cfg.ckpt_save_dir, cfg.md5, 'test_metrics.json')):
                 print(f'{name}, seed {seed}: already done, skipped', flush=True)
                 continue
             print(f'{name}: full training with {tag} settings {params}, seed {seed}', flush=True)
-            BasicTSLauncher.launch_training(cfg)            # early stopping (patience 5), then the test set
+            BasicTSLauncher.launch_training(cfg)            # early stopping
 
 
 if __name__ == '__main__':
@@ -269,6 +269,8 @@ if __name__ == '__main__':
                    help='JSON with settings to override, e.g. \'{"hidden_size": 256, "num_layers": 2}\'')
     p.add_argument('--tag', default=None, help='name of the run folder instead of tuned/defaults')
     p.add_argument('--defaults', action='store_true', help='use the default settings instead of the tuned ones')
+    p.add_argument('--no-test', action='store_true', help='screening run: validation only, no test set')
+    p.add_argument('--out', default=FINAL_DIR, help='folder for the runs')
     p.set_defaults(func=final)
     args = parser.parse_args()
     args.func(args)
