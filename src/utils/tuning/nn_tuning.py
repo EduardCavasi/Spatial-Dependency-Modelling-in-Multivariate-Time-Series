@@ -80,10 +80,12 @@ TUNED = [name for name, m in MODELS.items() if m[2] is not None]
 def build(name, params, **overrides):
     """Settings (a flat dict, as Optuna stores them) -> (BasicTS config, number of model parameters)."""
     model, config_cls = MODELS[name][:2]
-    model_config = config_cls(**FEATURES, **{k: v for k, v in params.items() if k not in TRAIN_KEYS})
+    model_params = {k: v for k, v in params.items() if k not in TRAIN_KEYS}
+    model_config = config_cls(**{**FEATURES, **model_params})
     n_params = sum(p.numel() for p in model(model_config).parameters())
     train = {k: v for k, v in params.items() if k in TRAIN_KEYS}
     overrides.setdefault('gpus', '0' if torch.cuda.is_available() else None)
+    overrides.setdefault('input_len', model_config.input_len)
     return make_cfg(model, model_config, use_timestamps=True, **train, **overrides), n_params
 
 
@@ -101,6 +103,25 @@ class OptunaReport(BasicTSCallback):
             self.pruned = True
             runner.should_training_stop = True
 
+
+class MinDeltaEarlyStopping(EarlyStopping):
+    """Early stopping where an improvement counts only if validation MAE drops by more than min_delta."""
+    def __init__(self, patience=20, min_delta=0.002):
+        super().__init__(patience)
+        self.min_delta = min_delta
+        self.best = float('inf')                       # best value that counted as a real improvement
+
+    def on_validate_end(self, runner, train_step=None, train_epoch=None, **kwargs):
+        metric = runner.meter_pool.get_value(f'val/{runner.target_metric}')
+        if metric < self.best - self.min_delta:        # a real improvement: start waiting again
+            self.best = metric
+            self.counter = 0
+        else:
+            self.counter += 1
+            if self.counter >= self.patience:
+                runner.logger.info(f'Early stopping at epoch {train_epoch}.')
+                runner.should_training_stop = True
+                
 
 def objective(trial, name, epochs):
     MODELS[name][2](trial)                                   # choose the settings of this try
@@ -238,7 +259,8 @@ def final(args):
         for seed in args.seeds:
             no_test = dict(eval_after_train=False, save_results=False) if args.no_test else {}
             cfg, _ = build(name, params, seed=seed, num_epochs=args.max_epochs,
-                           ckpt_save_dir=f'{args.out}/{name}/{tag}_seed{seed}', **no_test)
+                ckpt_save_dir=f'{args.out}/{name}/{tag}_seed{seed}',
+                callbacks=[MinDeltaEarlyStopping(patience=20, min_delta=0.002)], **no_test)
             if os.path.exists(os.path.join(cfg.ckpt_save_dir, cfg.md5, 'test_metrics.json')):
                 print(f'{name}, seed {seed}: already done, skipped', flush=True)
                 continue
