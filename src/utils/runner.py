@@ -127,6 +127,10 @@ def run(args: argparse.Namespace, random: bool = False, save_results: bool = Tru
             if args.scheduled_sampling and args.model == "EncoderDecoderGRU":
                 params["scheduled_sampling"] = True
                 params["sampling_schedule"] = args.sampling_schedule
+            if args.stid_like_embeddings and args.model == "EncoderDecoderGRU":
+                params["stid_like_embeddings"] = True
+                if args.spatial:
+                    params["spatial"] = True
         cfg = make_cfg(
             model = MODELS[args.model]["model"],
             model_config = MODELS[args.model]["model_config"](**params),
@@ -162,6 +166,8 @@ if __name__ == "__main__":
     parser.add_argument("--teacher-forcing", action="store_true")
     parser.add_argument("--scheduled-sampling", action="store_true")
     parser.add_argument("--sampling-schedule", choices=["linear", "cosine", "inverse-sigmoid", "exponential"], default="linear")
+    parser.add_argument("--stid-like-embeddings", action="store_true")
+    parser.add_argument("--spatial", action="store_true")
     args = parser.parse_args()
 
     if args.runtimes == 1:

@@ -13,6 +13,8 @@ from src.model.basic_model.static import StaticModel
 class EncoderDecoderGRUConfig(BasicTSModelConfig):
     input_size: int = 1 # this is the nr of features per input example at one timestamp
     input_len: int = 12 # this is only for compatibility with the runner (not used)
+    use_stid_like_embeddings: bool = False
+    use_spatial: bool = False
     output_len: int = 12
     hidden_size: int = 256
     num_layers: int = 2
@@ -24,15 +26,44 @@ class EncoderDecoderGRUConfig(BasicTSModelConfig):
     sampling_schedule: str = "linear"
     end_scheduled_sampling: int = 40
 
+def stid_features(B: int, S: int, L: int, timestamps: Optional[torch.Tensor], spatial_emb, time_in_day_emb, day_in_week_emb) -> list:
+    # each returned tensor is (B * S, L, emb_size); ordering is b * S + s
+    features = []
+    if spatial_emb is not None:
+        features.append(spatial_emb.unsqueeze(0).expand(B, -1, -1).reshape(B * S, 1, -1).expand(-1, L, -1))
+    if time_in_day_emb is not None:
+        idx = (timestamps[:, :, 0] * time_in_day_emb.shape[0]).long()
+        features.append(time_in_day_emb[idx].repeat_interleave(S, dim=0))
+    if day_in_week_emb is not None:
+        idx = (timestamps[:, :, 1] * day_in_week_emb.shape[0]).long()
+        features.append(day_in_week_emb[idx].repeat_interleave(S, dim=0))
+    return features
+
 class Encoder(nn.Module):
-    def __init__(self, config: EncoderDecoderGRUConfig):
+    def __init__(self, config: EncoderDecoderGRUConfig, spatial_emb: nn.Parameter = None, time_in_day_emb: nn.Parameter = None, day_in_week_emb: nn.Parameter = None):
         super().__init__()
         assert config.input_size == 1 or config.input_size == 207, "either single sensor per example or all per example"
+        assert not (config.input_size == 207 and config.use_stid_like_embeddings), "stid like embeddings only available for single sensor model"
 
+        self.use_stid_like_embeddings = config.use_stid_like_embeddings
+        self.use_spatial = config.use_spatial
         self.use_dow = config.use_dow
         self.use_tod = config.use_tod
-        self.nr_features = config.input_size + (2 if self.use_tod else 0) + (2 if self.use_dow else 0)
+        self.num_time_in_day = 288
+        self.num_day_in_week = 7
+        self.tid_hidden_size = 32
+        self.diw_hidden_size = 32
+        self.spatial_hidden_size = 32
+        if self.use_stid_like_embeddings:
+            self.nr_features = config.input_size + (self.spatial_hidden_size if self.use_spatial else 0) + (self.diw_hidden_size if self.use_dow else 0) + (self.tid_hidden_size if self.use_tod else 0)
+        else:
+            self.nr_features = config.input_size + (2 if self.use_tod else 0) + (2 if self.use_dow else 0)
         self.input_size = config.input_size  
+
+        self.spatial_emb = spatial_emb
+        self.time_in_day_emb = time_in_day_emb
+        self.day_in_week_emb = day_in_week_emb
+
         self.gru = nn.GRU(
             input_size=self.nr_features,
             hidden_size=config.hidden_size,
@@ -49,15 +80,18 @@ class Encoder(nn.Module):
             # inputs = (batch_size, input_len, S) -> we want (batch_size * S, input_len, 1)
             x = inputs.permute(0, 2, 1).reshape(B * S, L, 1)
 
-            t = inputs_timestamps.permute(0, 2, 1) if inputs_timestamps is not None else None # t = (batch_size, 2, input_len)
 
             features = [x]
-            if self.use_tod:
-                features.append(torch.sin(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, L, 1))
-                features.append(torch.cos(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, L, 1))
-            if self.use_dow:
-                features.append(torch.sin(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, L, 1))
-                features.append(torch.cos(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, L, 1))
+            if self.use_stid_like_embeddings:
+                features += stid_features(B, S, L, inputs_timestamps, self.spatial_emb, self.time_in_day_emb, self.day_in_week_emb)
+            else:
+                t = inputs_timestamps.permute(0, 2, 1) if inputs_timestamps is not None else None # t = (batch_size, 2, input_len)
+                if self.use_tod:
+                    features.append(torch.sin(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, L, 1))
+                    features.append(torch.cos(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, L, 1))
+                if self.use_dow:
+                    features.append(torch.sin(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, L, 1))
+                    features.append(torch.cos(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, L, 1))
         else:
             x = inputs
             features = [x]
@@ -79,12 +113,41 @@ class EncoderDecoderGRU(nn.Module):
     def __init__(self, config: EncoderDecoderGRUConfig):
         super().__init__()
         assert config.input_size == 1 or config.input_size == 207, "either single sensor per example or all per example"
+        assert not (config.input_size == 207 and config.use_stid_like_embeddings), "stid like embeddings only available for single sensor model"
 
         self.last_valid_model = StaticModel()
 
+        self.use_stid_like_embeddings = config.use_stid_like_embeddings
+        self.use_spatial = config.use_spatial
         self.use_dow = config.use_dow
         self.use_tod = config.use_tod
-        self.nr_features = config.input_size + (2 if self.use_tod else 0) + (2 if self.use_dow else 0)
+        self.num_time_in_day = 288
+        self.num_day_in_week = 7
+        self.tid_hidden_size = 32
+        self.diw_hidden_size = 32
+        self.spatial_hidden_size = 32
+        if self.use_stid_like_embeddings:
+            self.nr_features = config.input_size + (self.spatial_hidden_size if self.use_spatial else 0) + (self.diw_hidden_size if self.use_dow else 0) + (self.tid_hidden_size if self.use_tod else 0)
+        else:
+            self.nr_features = config.input_size + (2 if self.use_tod else 0) + (2 if self.use_dow else 0)
+
+        self.spatial_emb = None
+        self.time_in_day_emb = None
+        self.day_in_week_emb = None
+        if self.use_stid_like_embeddings:
+            if self.use_spatial:
+                self.spatial_emb = nn.Parameter(
+                            torch.empty(207, self.spatial_hidden_size))
+                nn.init.xavier_uniform_(self.spatial_emb)
+            if self.use_tod:
+                self.time_in_day_emb = nn.Parameter(
+                            torch.empty(self.num_time_in_day, self.tid_hidden_size))
+                nn.init.xavier_uniform_(self.time_in_day_emb)
+            if self.use_dow:
+                self.day_in_week_emb = nn.Parameter(
+                            torch.empty(self.num_day_in_week, self.diw_hidden_size))
+                nn.init.xavier_uniform_(self.day_in_week_emb)
+
         self.input_size = config.input_size
 
         self.output_len = config.output_len
@@ -94,7 +157,7 @@ class EncoderDecoderGRU(nn.Module):
         self.sampling_schedule = config.sampling_schedule
         self.end_scheduled_sampling = config.end_scheduled_sampling
 
-        self.encoder = Encoder(config)
+        self.encoder = Encoder(config, self.spatial_emb, self.time_in_day_emb, self.day_in_week_emb)
 
         self.decoder = nn.GRU(
             input_size=self.nr_features,
@@ -117,17 +180,20 @@ class EncoderDecoderGRU(nn.Module):
             targets = targets.permute(0, 2, 1).reshape(B * S, self.output_len, 1)
             targets = torch.cat([last_speed_input, targets[:, :-1, :]], dim=1)
             features = [targets]
-            t = targets_timestamps.permute(0, 2, 1) if targets_timestamps is not None else None
-            if self.use_tod:
-                tod_sin = torch.sin(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
-                tod_cos = torch.cos(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
-                features.append(tod_sin)
-                features.append(tod_cos)
-            if self.use_dow:
-                dow_sin = torch.sin(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
-                dow_cos = torch.cos(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
-                features.append(dow_sin)
-                features.append(dow_cos)
+            if self.use_stid_like_embeddings:
+                features += stid_features(B, S, self.output_len, targets_timestamps, self.spatial_emb, self.time_in_day_emb, self.day_in_week_emb)
+            else:
+                t = targets_timestamps.permute(0, 2, 1) if targets_timestamps is not None else None
+                if self.use_tod:
+                    tod_sin = torch.sin(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+                    tod_cos = torch.cos(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+                    features.append(tod_sin)
+                    features.append(tod_cos)
+                if self.use_dow:
+                    dow_sin = torch.sin(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+                    dow_cos = torch.cos(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+                    features.append(dow_sin)
+                    features.append(dow_cos)
         else:
             last_speed_input = self.last_valid_model(inputs, 1).reshape(B, 1, S)
             targets = torch.cat([last_speed_input, targets[:, :-1, :]], dim=-2)
@@ -155,17 +221,21 @@ class EncoderDecoderGRU(nn.Module):
         activations = self.encoder(inputs, inputs_timestamps)
 
         predictions = []
+        stid = []
 
         if self.input_size == 1:
             # calculate output timestamps
-            t = targets_timestamps.permute(0, 2, 1) if targets_timestamps is not None else None
-            if self.use_tod:
-                tod_sin = torch.sin(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
-                tod_cos = torch.cos(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
-            if self.use_dow:
-                dow_sin = torch.sin(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
-                dow_cos = torch.cos(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
-        
+            if self.use_stid_like_embeddings:
+                stid = stid_features(B, S, self.output_len, targets_timestamps, self.spatial_emb, self.time_in_day_emb, self.day_in_week_emb)
+            else:
+                t = targets_timestamps.permute(0, 2, 1) if targets_timestamps is not None else None
+                if self.use_tod:
+                    tod_sin = torch.sin(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+                    tod_cos = torch.cos(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+                if self.use_dow:
+                    dow_sin = torch.sin(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+                    dow_cos = torch.cos(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+            
             speed_input = self.last_valid_model(inputs, 1).permute(0, 2, 1).reshape(B * S, 1, 1)
          
         else:
@@ -184,13 +254,16 @@ class EncoderDecoderGRU(nn.Module):
 
         for i in range(self.output_len):
             features = [speed_input]
-            if self.use_tod:
-                features.append(tod_sin[:, i:i+1, :])
-                features.append(tod_cos[:, i:i+1, :])
+            if self.use_stid_like_embeddings:
+                features += [e[:, i:i+1, :] for e in stid]
+            else:
+                if self.use_tod:
+                    features.append(tod_sin[:, i:i+1, :])
+                    features.append(tod_cos[:, i:i+1, :])
 
-            if self.use_dow:
-                features.append(dow_sin[:, i:i+1, :])
-                features.append(dow_cos[:, i:i+1, :])
+                if self.use_dow:
+                    features.append(dow_sin[:, i:i+1, :])
+                    features.append(dow_cos[:, i:i+1, :])
 
             decoder_input = torch.cat(features, dim=-1) # one -> (B * S, 1, nr_features) / all -> (B, 1, nr_features)
         
@@ -229,18 +302,22 @@ class EncoderDecoderGRU(nn.Module):
         activations = self.encoder(inputs, inputs_timestamps)
 
         predictions = []
+        stid = []
 
         if self.input_size == 1:
             # calculate output timestamps
             targets = targets.permute(0, 2, 1).reshape(B * S, self.output_len, 1)
-            t = targets_timestamps.permute(0, 2, 1) if targets_timestamps is not None else None
-            if self.use_tod:
-                tod_sin = torch.sin(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
-                tod_cos = torch.cos(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
-            if self.use_dow:
-                dow_sin = torch.sin(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
-                dow_cos = torch.cos(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
-        
+            if self.use_stid_like_embeddings:
+                stid = stid_features(B, S, self.output_len, targets_timestamps, self.spatial_emb, self.time_in_day_emb, self.day_in_week_emb)
+            else:
+                t = targets_timestamps.permute(0, 2, 1) if targets_timestamps is not None else None
+                if self.use_tod:
+                    tod_sin = torch.sin(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+                    tod_cos = torch.cos(2 * torch.pi * t[:, 0:1, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+                if self.use_dow:
+                    dow_sin = torch.sin(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+                    dow_cos = torch.cos(2 * torch.pi * t[:, 1:2, :]).expand(-1, S, -1).reshape(B * S, self.output_len, 1)
+            
             speed_input = self.last_valid_model(inputs, 1).permute(0, 2, 1).reshape(B * S, 1, 1)
          
         else:
@@ -261,13 +338,16 @@ class EncoderDecoderGRU(nn.Module):
             teacher_forcing_ratio = self.__teacher_forcing_ratio(epoch)
             use_tf = torch.rand(speed_input.size(), device = speed_input.device) < teacher_forcing_ratio
             features = [speed_input]
-            if self.use_tod:
-                features.append(tod_sin[:, i:i+1, :])
-                features.append(tod_cos[:, i:i+1, :])
+            if self.use_stid_like_embeddings:
+                features += [e[:, i:i+1, :] for e in stid]
+            else:
+                if self.use_tod:
+                    features.append(tod_sin[:, i:i+1, :])
+                    features.append(tod_cos[:, i:i+1, :])
 
-            if self.use_dow:
-                features.append(dow_sin[:, i:i+1, :])
-                features.append(dow_cos[:, i:i+1, :])
+                if self.use_dow:
+                    features.append(dow_sin[:, i:i+1, :])
+                    features.append(dow_cos[:, i:i+1, :])
 
             decoder_input = torch.cat(features, dim=-1) # one -> (B * S, 1, nr_features) / all -> (B, 1, nr_features)
         
