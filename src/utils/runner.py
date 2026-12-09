@@ -128,7 +128,7 @@ def run(args: argparse.Namespace, random: bool = False, save_results: bool = Tru
                 params["scheduled_sampling"] = True
                 params["sampling_schedule"] = args.sampling_schedule
             if args.stid_like_embeddings and args.model == "EncoderDecoderGRU":
-                params["stid_like_embeddings"] = True
+                params["use_stid_like_embeddings"] = True
                 if args.spatial:
                     params["spatial"] = True
         cfg = make_cfg(
