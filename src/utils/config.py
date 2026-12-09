@@ -42,8 +42,8 @@ def make_cfg(model, model_config, **overrides):
         lr=1e-3,
         lr_scheduler = MultiStepLR,
         lr_scheduler_params={
-            "milestones": [30, 40, 50, 60, 70, 80, 90],
-            "gamma": 0.1
+            "milestones": [40, 60, 80, 100],
+            "gamma": 0.5
         },
         test_interval=1000,
         eval_horizons=[3, 6, 12],
