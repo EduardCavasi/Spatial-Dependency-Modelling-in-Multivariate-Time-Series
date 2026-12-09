@@ -1,3 +1,6 @@
+from math import e
+
+from src.model.baseline_temporal_models.dropout_stid import STIDWithDropout
 from src.model.baseline_temporal_models.encoder_decoder_gru import EncoderDecoderGRU
 from src.model.baseline_temporal_models.mlp import MLP, MLPConfig
 from src.model.baseline_temporal_models.gru import GRU, GRUConfig
@@ -13,6 +16,7 @@ from src.utils.config import make_cfg
 import argparse
 from typing import Optional, List
 from basicts.utils.constants import BasicTSMode
+from basicts.models.STID import STID, STIDConfig
 from basicts import BasicTSLauncher
 import random as rand
 import os
@@ -48,6 +52,10 @@ MODELS = {
     "EncoderDecoderLSTM": {
         "model": EncoderDecoderLSTM,
         "model_config": EncoderDecoderLSTMConfig
+    },
+    "STID": {
+        "model": STIDWithDropout,
+        "model_config": STIDConfig
     }
 }
 
@@ -85,18 +93,40 @@ def run(args: argparse.Namespace, random: bool = False, save_results: bool = Tru
             random=random
         )).run()
     else:
-        params = {
-            "use_tod": args.tod,
-            "use_dow": args.dow,
-            "input_len": args.input
-        }
-        if args.all_sensors and args.model == "EncoderDecoderGRU":
-            params["input_size"] = 207
-        if args.teacher_forcing and args.model == "EncoderDecoderGRU":
-            params["teacher_forcing"] = True
-        if args.scheduled_sampling and args.model == "EncoderDecoderGRU":
-            params["scheduled_sampling"] = True
-            params["sampling_schedule"] = args.sampling_schedule
+        if args.model == "STID":
+            params = {
+                "input_len": 12,
+                "output_len": 12,
+                "num_features": 207,
+                "input_hidden_size": 32,
+                "intermediate_size": 128,
+                "hidden_act": "relu",
+                "num_layers": 3,
+
+                "if_spatial": True,
+                "spatial_hidden_size": 32,
+
+                "if_time_in_day": True,
+                "num_time_in_day": 288,
+                "tid_hidden_size": 32,
+        
+                "if_day_in_week": True,
+                "num_day_in_week": 7,
+                "diw_hidden_size": 32,
+            }
+        else:
+            params = {
+                "use_tod": args.tod,
+                "use_dow": args.dow,
+                "input_len": args.input
+            }
+            if args.all_sensors and args.model == "EncoderDecoderGRU":
+                params["input_size"] = 207
+            if args.teacher_forcing and args.model == "EncoderDecoderGRU":
+                params["teacher_forcing"] = True
+            if args.scheduled_sampling and args.model == "EncoderDecoderGRU":
+                params["scheduled_sampling"] = True
+                params["sampling_schedule"] = args.sampling_schedule
         cfg = make_cfg(
             model = MODELS[args.model]["model"],
             model_config = MODELS[args.model]["model_config"](**params),
